@@ -1,0 +1,37 @@
+# Kuboard v4 LDAP example data
+#
+# 说明：用户条目以 uid 作为 RDN —— 与 Kuboard 官方测试环境（local-auth）一致。
+#       样例的认证 / GET /{username} / 列表都按 uid 属性检索，不再假设 cn == 登录名。
+#
+# osixia/openldap 镜像会依据 LDAP_DOMAIN=kuboard.cn 自动创建 base DN（dc=kuboard,dc=cn），
+# 所以这里从 ou= 开始，不要重复创建 base 条目。
+
+dn: ou=users,dc=kuboard,dc=cn
+objectClass: organizationalUnit
+ou: users
+
+dn: ou=groups,dc=kuboard,dc=cn
+objectClass: organizationalUnit
+ou: groups
+
+dn: uid=user01,ou=users,dc=kuboard,dc=cn
+objectClass: inetOrgPerson
+uid: user01
+cn: User One
+sn: One
+mail: user01@example.com
+userPassword: password1
+
+dn: uid=user02,ou=users,dc=kuboard,dc=cn
+objectClass: inetOrgPerson
+uid: user02
+cn: User Two
+sn: Two
+mail: user02@example.com
+userPassword: password2
+
+dn: cn=test-group,ou=groups,dc=kuboard,dc=cn
+objectClass: groupOfNames
+cn: test-group
+member: uid=user01,ou=users,dc=kuboard,dc=cn
+member: uid=user02,ou=users,dc=kuboard,dc=cn

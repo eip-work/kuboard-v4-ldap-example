@@ -1,74 +1,93 @@
-configs:
-  create_db_sql:
-    content: |
-      CREATE DATABASE kuboard DEFAULT CHARACTER SET = 'utf8mb4' DEFAULT COLLATE = 'utf8mb4_unicode_ci';
-      create user 'kuboard'@'%' identified by 'kuboardpwd';
-      grant all privileges on kuboard.* to 'kuboard'@'%';
-      FLUSH PRIVILEGES;
+name: kuboard-v4-ldap-example
 
+# 所有镜像都可以用环境变量覆盖（见 .env.example）：国外直连 Docker Hub，
+# 国内可改成 docker.m.daocloud.io/... 或 swr.cn-east-2.myhuaweicloud.com/...
 services:
   openldap:
-    image: swr.cn-east-2.myhuaweicloud.com/kuboard/openldap:2.6
-    ports:
-      - '1389:1389'
-      - '1636:1636'
+    image: ${LDAP_IMAGE:-docker.io/osixia/openldap:1.5.0}
+    command: --copy-service --loglevel warning
     environment:
-      - LDAP_ROOT=dc=kuboard,dc=cn
-      - LDAP_ADMIN_USERNAME=admin
-      - LDAP_ADMIN_PASSWORD=Kuboard123
-      - LDAP_USERS=user01,user02
-      - LDAP_PASSWORDS=password1,password2
-      - LDAP_GROUP=test-group
-    networks:
-      kuboard_v4_ldap_example:
-        aliases:
-          - openldap
-  kuboard-ldap-example:
-    image: swr.cn-east-2.myhuaweicloud.com/kuboard/kuboard-v4-ldap-example:v4
-    environment:
-      - LDAP_URL=ldap://openldap:1389
-      - LDAP_USERNAME=cn=admin,dc=kuboard,dc=cn
-      - LDAP_PASSWORD=Kuboard123
-      - LDAP_BASE=ou=users,dc=kuboard,dc=cn
-    networks:
-      kuboard_v4_ldap_example:
-        aliases:
-          - ldap-example
-  db:
-    image: docker.m.daocloud.io/mariadb:11.2.2-jammy
-    environment:
-      MARIADB_ROOT_PASSWORD: kuboardpwd
-      MYSQL_ROOT_PASSWORD: kuboardpwd
+      LDAP_ORGANISATION: Kuboard
+      LDAP_DOMAIN: kuboard.cn
+      LDAP_ADMIN_PASSWORD: ${LDAP_ADMIN_PASSWORD:-Kuboard123}
       TZ: Asia/Shanghai
     volumes:
-      - ./data/kuboard-mariadb:/var/lib/mysql:Z
-    configs:
-      - source: create_db_sql
-        target: /docker-entrypoint-initdb.d/create_db.sql
-        mode: 0777
-    networks:
-      kuboard_v4_ldap_example:
-        aliases:
-          - db
-  kuboard:
-    image: swr.cn-east-2.myhuaweicloud.com/kuboard/kuboard:v4
-    environment:
-      - DB_DRIVER=org.mariadb.jdbc.Driver
-      - DB_URL=jdbc:mariadb://db:3306/kuboard?serverTimezone=Asia/Shanghai
-      - DB_USERNAME=kuboard
-      - DB_PASSWORD=kuboardpwd
-    restart: always
+      # 用户 / 组的 SSOT：显式 LDIF，不再依赖镜像私有的 LDAP_USERS 等变量。
+      # --copy-service 会把 custom/ 下的文件追加到 bootstrap。
+      - ./ldap/init-users.ldif:/container/service/slapd/assets/config/bootstrap/ldif/custom/10-kuboard-users.ldif:ro
     ports:
-      - '8000:80'
-    volumes:
-      - ./kuboard-log:/app/logs:Z
-    depends_on:
-      - db
-    networks:
-      kuboard_v4_ldap_example:
-        aliases:
-          - kuboard
+      # 只绑本机：1389 仅供 ldapsearch 排错，避免把弱口令的演示目录暴露到局域网。
+      - "127.0.0.1:1389:389"
+    healthcheck:
+      test: ["CMD", "ldapsearch", "-x", "-H", "ldap://localhost:389",
+             "-D", "cn=admin,dc=kuboard,dc=cn", "-w", "${LDAP_ADMIN_PASSWORD:-Kuboard123}",
+             "-b", "dc=kuboard,dc=cn", "-s", "base"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
 
-networks:
-  kuboard_v4_ldap_example:
-    driver: bridge
+  kuboard-ldap-example:
+    build: .
+    image: ${LDAP_EXAMPLE_IMAGE:-eipwork/kuboard-v4-ldap-example:v4}
+    environment:
+      LDAP_URL: ldap://openldap:389
+      LDAP_USERNAME: cn=admin,dc=kuboard,dc=cn
+      LDAP_PASSWORD: ${LDAP_ADMIN_PASSWORD:-Kuboard123}
+      LDAP_BASE: ou=users,dc=kuboard,dc=cn
+      LDAP_GROUP_SEARCH_BASE: ou=groups,dc=kuboard,dc=cn
+      # 可选：与 Kuboard「外部用户库」里的 webhookSharedSecret 保持一致；留空 = 不验签
+      KUBOARD_WEBHOOK_SHARED_SECRET: ${KUBOARD_WEBHOOK_SHARED_SECRET:-}
+      TZ: Asia/Shanghai
+    depends_on:
+      openldap:
+        condition: service_healthy
+    networks:
+      default:
+        # Kuboard 在容器网络里按这个名字访问本服务（见 README 的 webhook 地址）
+        aliases:
+          - ldap-example
+    ports:
+      # 只绑本机：给 smoke-test / 手工 curl 用；容器之间走 ldap-example:9090
+      - "127.0.0.1:18080:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/actuator/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 8
+      start_period: 40s
+    restart: unless-stopped
+
+  db:
+    image: ${DB_IMAGE:-docker.io/mariadb:11.2.2-jammy}
+    environment:
+      MARIADB_ROOT_PASSWORD: kuboardpwd
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data/kuboard-mariadb:/var/lib/mysql
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  kuboard:
+    image: ${KUBOARD_IMAGE:-swr.cn-east-2.myhuaweicloud.com/kuboard/kuboard:v4}
+    environment:
+      DB_DRIVER: org.mariadb.jdbc.Driver
+      DB_URL: jdbc:mariadb://db:3306/kuboard?serverTimezone=Asia/Shanghai
+      DB_USERNAME: kuboard
+      DB_PASSWORD: kuboardpwd
+      TZ: Asia/Shanghai
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:80"
+    volumes:
+      - ./kuboard-log:/app/logs
+    restart: unless-stopped

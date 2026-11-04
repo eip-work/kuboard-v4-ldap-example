@@ -1,0 +1,124 @@
+### Kuboard v4 external user repository (LDAP) — HTTP requests
+###
+### Base URL: the sample listens on 9090. With docker compose it is published on
+### 127.0.0.1:18080, so use http://localhost:18080 when running from the host.
+@base = http://localhost:18080/api/kuboard/example/ldap-users
+
+### ---------------------------------------------------------------------------
+### 1) Authenticate (POST {base})
+###    code 0 = success, 1 = bad credentials / unknown user / empty password,
+###    3 = server error (directory unreachable). Business results are always HTTP 200.
+### ---------------------------------------------------------------------------
+
+### valid credentials -> {"code":0,...}
+POST {{base}}
+Content-Type: application/json
+
+{
+  "username": "user01",
+  "password": "password1"
+}
+
+### wrong password -> code 1
+POST {{base}}
+Content-Type: application/json
+
+{
+  "username": "user01",
+  "password": "wrong"
+}
+
+### unknown user -> code 1 (not 2: do not reveal whether the account exists)
+POST {{base}}
+Content-Type: application/json
+
+{
+  "username": "nobody",
+  "password": "x"
+}
+
+### empty password -> code 1 (must never reach LDAP: some directories allow anonymous bind)
+POST {{base}}
+Content-Type: application/json
+
+{
+  "username": "user01",
+  "password": ""
+}
+
+### missing password -> code 1
+POST {{base}}
+Content-Type: application/json
+
+{
+  "username": "user01"
+}
+
+### LDAP filter injection -> code 1, still an SPI-shaped JSON body (never HTTP 500)
+POST {{base}}
+Content-Type: application/json
+
+{
+  "username": "user*",
+  "password": "password1"
+}
+
+### LDAP filter injection (attribute breakout) -> code 1
+POST {{base}}
+Content-Type: application/json
+
+{
+  "username": "*)(uid=*",
+  "password": "password1"
+}
+
+### HMAC enabled (KUBOARD_WEBHOOK_SHARED_SECRET=s3cr3t):
+### body bytes as sent below, signature = "sha256=" + hex(hmac_sha256(secret, body)).
+### Missing / wrong signature -> HTTP 401 with an empty body.
+### python3 -c 'import hmac,hashlib,sys;print("sha256="+hmac.new(b"s3cr3t",sys.stdin.buffer.read(),hashlib.sha256).hexdigest())' < body.json
+POST {{base}}
+Content-Type: application/json
+X-Kuboard-Webhook-Signature: sha256=<hex>
+
+{"username":"user01","password":"password1"}
+
+### ---------------------------------------------------------------------------
+### 2) List / search users (GET {base}?pageNum=&pageSize=&username=)
+###    pageNum is 1-based; pageSize is clamped to ldap.max-page-size (200);
+###    total is the real number of matches, so Kuboard can page through them.
+### ---------------------------------------------------------------------------
+
+### first page, two users per page -> {"code":0,"data":{"list":[...],"pageNum":1,"pageSize":20,"total":2}}
+GET {{base}}?pageNum=1&pageSize=20
+
+### page 2 with pageSize=1 -> a different user than page 1
+GET {{base}}?pageNum=2&pageSize=1
+
+### search (substring, escaped; exact match is sorted first)
+GET {{base}}?pageNum=1&pageSize=20&username=user
+
+### invalid paging is clamped, not rejected: pageNum=1 & pageSize=1
+GET {{base}}?pageNum=-5&pageSize=-1
+
+### ---------------------------------------------------------------------------
+### 3) Single user (GET {base}/{username})
+###    code 0 = found, 2 = not found, 3 = server error
+### ---------------------------------------------------------------------------
+
+### found -> fullName / email / groups / createTime
+GET {{base}}/user01
+
+### not found -> {"code":2,...}
+GET {{base}}/nobody
+
+### ---------------------------------------------------------------------------
+### 4) Operations
+### ---------------------------------------------------------------------------
+
+### health (compose / k8s probe). LDAP being down does NOT make this DOWN:
+### management.health.ldap.enabled=false, so the service stays "UP" and reports
+### directory failures per request as code 3.
+GET http://localhost:18080/actuator/health
+
+### OpenAPI (disable in production: springdoc.api-docs.enabled=false)
+GET http://localhost:18080/v3/api-docs
