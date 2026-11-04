@@ -1,20 +1,11 @@
 package cn.kuboard.example.user.repository.controller;
 
-import java.util.ArrayList;
-import java.util.List;
-
-import javax.naming.NamingEnumeration;
-import javax.naming.directory.Attributes;
-
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.EmptyResultDataAccessException;
+import org.springframework.dao.IncorrectResultSizeDataAccessException;
 import org.springframework.ldap.AuthenticationException;
 import org.springframework.ldap.NamingException;
-import org.springframework.ldap.UncategorizedLdapException;
-import org.springframework.ldap.core.AttributesMapper;
-import org.springframework.ldap.core.LdapTemplate;
-import org.springframework.ldap.query.LdapQuery;
-import org.springframework.ldap.query.LdapQueryBuilder;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -23,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import cn.kuboard.service.LdapUserService;
 import cn.kuboard.webhook.common.KuboardWebhookPage;
 import cn.kuboard.webhook.common.KuboardWebhookResponse;
 import cn.kuboard.webhook.user.KuboardWebhookAuthenticateRequest;
@@ -33,10 +25,22 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+/**
+ * SPI 的 HTTP 适配层：只负责参数整形、错误码映射与日志脱敏，查询逻辑全在 {@link LdapUserService}。
+ * <p>
+ * 错误码约定（见 {@link KuboardWebhookResponse}）：
+ * <ul>
+ *   <li>{@code 1} 认证失败 —— 含空/缺凭据、密码错误、用户不存在（不向登录界面暴露账号是否存在）</li>
+ *   <li>{@code 2} 用户未找到 —— 仅 GET 单个用户</li>
+ *   <li>{@code 3} 服务端错误 —— 目录不可达 / 超时 / 协议错误；details 一律为空，细节只进服务端日志</li>
+ * </ul>
+ */
 @Slf4j
 @RestController
+@RequiredArgsConstructor
 @RequestMapping(value = "/api/kuboard/example/ldap-users", produces = "application/json; charset=UTF-8")
 @Tag(name = "KuboardWebhookUserSpi", description = """
   Kuboard 通过此 webhook 可以使用外部的用户信息进行认证。
@@ -52,142 +56,95 @@ import lombok.extern.slf4j.Slf4j;
    """)
 public class LdapUserController implements KuboardWebhookUserSpi {
 
-  @Autowired
-  private LdapTemplate ldapTemplate;
-  
-  @Operation(summary = "用户认证", description = """
-      通过用户名、密码进行认证
-      """)
+  private final LdapUserService ldapUserService;
+
+  @Override
+  @Operation(summary = "用户认证", description = "通过用户名、密码进行认证")
   @ApiResponses(value = {
-    @ApiResponse(responseCode = "200", description = """
-        Http 状态码为 200 时，代表此接口正常执行。认证是否成功，需要通过响应报文的 code 字段做进一步判断。具体参考该字段的描述。
-        """)
+      @ApiResponse(responseCode = "200", description = """
+          Http 状态码为 200 时，代表此接口正常执行。认证是否成功，需要通过响应报文的 code 字段做进一步判断。
+          """)
   })
   @PostMapping("")
-  public KuboardWebhookResponse<Void> authenticate(@RequestBody KuboardWebhookAuthenticateRequest authenticateRequest) {
-    String username = authenticateRequest.getUsername();
-    String password = authenticateRequest.getPassword();
-    log.info("authenticate username: {}", username);
-    LdapQuery query = LdapQueryBuilder.query().filter("(&(objectClass=inetOrgPerson)(uid=" + username + "))");
+  public KuboardWebhookResponse<Void> authenticate(
+      @RequestBody(required = false) KuboardWebhookAuthenticateRequest request) {
+
+    String username = request == null ? null : request.getUsername();
+    String password = request == null ? null : request.getPassword();
+
+    // 必须在触达 LDAP 之前拦掉：空密码在部分目录上会被当作匿名绑定直接通过（认证绕过）
+    if (!StringUtils.hasText(username) || password == null || password.isEmpty()) {
+      log.info("authenticate rejected: empty username or password");
+      return authenticationFailed();
+    }
+
     try {
-      ldapTemplate.authenticate(query, password);
-      log.info("user {} login success.", username);
+      ldapUserService.authenticate(username, password);
+      log.info("authenticate success: {}", username);
       return KuboardWebhookResponse.success(null);
-    } catch (AuthenticationException e) {
-      log.error("user {} login failed. {} - {}", username, e.getClass().getSigners(), e.getMessage());
-      return KuboardWebhookResponse.error(KuboardWebhookResponse.AUTHENTICATION_FAILED, "AuthenticationException", e.getMessage());
-    } catch (UncategorizedLdapException e) {
-      log.error("user {} login failed. {} - {}", username, e.getClass().getSigners(), e.getMessage());
-      return KuboardWebhookResponse.error(KuboardWebhookResponse.INTERNAL_SERVER_ERROR, "UncategorizedLdapException", e.getMessage());
-    } catch (NamingException e) {
-      log.error("user {} login failed. {} - {}", username, e.getClass().getSigners(), e.getMessage());
-      return KuboardWebhookResponse.error(KuboardWebhookResponse.INTERNAL_SERVER_ERROR, "NamingException", e.getMessage());
     } catch (EmptyResultDataAccessException e) {
-      log.error("user {} login failed. {} - {}", username, e.getClass().getSigners(), e.getMessage());
-      return KuboardWebhookResponse.error(KuboardWebhookResponse.USER_NOT_FOUND, "EmptyResultDataAccessException", e.getMessage());
+      // 用户不存在也按"认证失败"返回，避免向登录界面泄露"账号是否存在"
+      log.info("authenticate failed: user not found: {}", username);
+      return authenticationFailed();
+    } catch (AuthenticationException e) {
+      log.info("authenticate failed: bad credentials: {}", username);
+      return authenticationFailed();
+    } catch (IncorrectResultSizeDataAccessException e) {
+      // 精确过滤器下不该出现（目录里 uid 重复时才会）：按认证失败处理，不暴露细节
+      log.warn("authenticate failed: ambiguous user entry: {}", username);
+      return authenticationFailed();
+    } catch (DataAccessException | NamingException e) {
+      // 目录故障：只记堆栈，不外泄（NamingException 是 Spring LDAP 的运行时异常，不继承 DataAccessException）
+      log.error("authenticate error: {}", username, e);
+      return internalError();
     }
   }
 
-  @Operation(summary = "查询用户列表", description = """
-    在 Kuboard 用户列表界面查询 webhook 用户库的用户列表信息时，将调用此接口。
-    """)
-  @ApiResponses(value = {
-    @ApiResponse(responseCode = "200", description = """
-        Http 状态码为 200 时，代表此接口正常执行。认证是否成功，需要通过响应报文的 code 字段做进一步判断。具体参考该字段的描述。
-        """)
-  })
+  @Override
+  @Operation(summary = "查询用户列表", description = "在 Kuboard 用户列表界面查询 webhook 用户库的用户列表信息时，将调用此接口。")
   @GetMapping("")
   public KuboardWebhookResponse<KuboardWebhookPage<KuboardWebhookUser>> list(
-    @Parameter(description = "当前分页") @RequestParam(value = "pageNum", defaultValue = "1") int pageNum, 
-    @Parameter(description = "分页大小") @RequestParam(value = "pageSize", defaultValue = "10") int pageSize, 
-    @Parameter(description = "用户名，实现时，建议支持模糊查询") @RequestParam(value = "username", required = false, defaultValue = "") String username) {
-
-      log.info("list user, pageNum: {}, pageSize: {}, username: {}", pageNum, pageSize, username);
-      // LDAP 的查询方法不能实现分页，此处仅通过 pageSize 限制最大返回集，不能针对 pageNum 做出响应。
-      // 对应的负面影响是，在 Kuboard 的用户列表界面上，翻页按钮是无效的。
-      LdapQuery query = null;
-      if (username.length() > 0) {
-        query = LdapQueryBuilder.query().countLimit(pageSize).filter("(&(objectClass=inetOrgPerson)(uid=*" + username + "*))");
-      } else {
-        query = LdapQueryBuilder.query().countLimit(pageSize).filter("(objectClass=inetOrgPerson)");
-      }
-
-  
-      List<KuboardWebhookUser> userList;
-      try {
-        userList = ldapTemplate.search(query, new KuboardWebhookUserAttributeMapper());
-        KuboardWebhookPage<KuboardWebhookUser> result = new KuboardWebhookPage<>();
-        result.setList(userList);
-        result.setPageSize(pageSize);
-        result.setPageNum(pageNum);
-        result.setTotal(userList.size());
-        log.info("count: {}", userList.size());
-        return KuboardWebhookResponse.success(result);
-      } catch (Exception e) {
-        log.error("list user failed: {} - {}", e.getClass().getSimpleName(), e.getMessage());
-        return KuboardWebhookResponse.error(KuboardWebhookResponse.INTERNAL_SERVER_ERROR, e.getClass().getSimpleName(), e.getMessage());
-      }
+      @Parameter(description = "当前分页") @RequestParam(value = "pageNum", defaultValue = "1") int pageNum,
+      @Parameter(description = "分页大小") @RequestParam(value = "pageSize", defaultValue = "20") int pageSize,
+      @Parameter(description = "用户名，支持模糊查询")
+      @RequestParam(value = "username", required = false, defaultValue = "") String username) {
+    try {
+      return KuboardWebhookResponse.success(ldapUserService.list(pageNum, pageSize, username));
+    } catch (DataAccessException | NamingException e) {
+      log.error("list users error", e);
+      return internalError();
+    }
   }
 
-  @Operation(summary = "获取用户详细信息", description = """
-    Kuboard 界面完成登录时，将调用此接口获取用户的详细信息
-    """)
-  @ApiResponses(value = {
-    @ApiResponse(responseCode = "200", description = """
-        Http 状态码为 200 时，代表此接口正常执行。认证是否成功，需要通过响应报文的 code 字段做进一步判断。具体参考该字段的描述。
-        """)
-  })
+  @Override
+  @Operation(summary = "获取用户详细信息", description = "Kuboard 界面完成登录时，将调用此接口获取用户的详细信息")
   @GetMapping("/{username}")
   public KuboardWebhookResponse<KuboardWebhookUser> findByUsername(
-    @Parameter(description = "用户名") @PathVariable(name = "username") String username) {
-    
-    log.info("findByUsername {}", username);
-    // application.yaml 中设置了 spring.ldap.base 为 ou=users,dc=kuboard,dc=cn
-    // 所以，此处 lookup 的第一个参数只需要设置 cn=username 即可 
+      @Parameter(description = "用户名") @PathVariable(name = "username") String username) {
+
+    if (!StringUtils.hasText(username)) {
+      return userNotFound();
+    }
     try {
-      KuboardWebhookUser user = ldapTemplate.lookup("cn=" + username, new KuboardWebhookUserAttributeMapper());
-      return KuboardWebhookResponse.success(user);
-    } catch(NamingException e) {
-      log.error("findByUsername failed: {} - {}", e.getClass().getSimpleName(), e.getMessage());
-      return KuboardWebhookResponse.error(KuboardWebhookResponse.USER_NOT_FOUND, e.getClass().getSimpleName(), e.getMessage());
-    } catch (Exception e) {
-      log.error("findByUsername failed: {} - {}", e.getClass().getSimpleName(), e.getMessage());
-      return KuboardWebhookResponse.error(KuboardWebhookResponse.INTERNAL_SERVER_ERROR, e.getClass().getSimpleName(), e.getMessage());
-    }
-    
-  }
-
-    class KuboardWebhookUserAttributeMapper implements AttributesMapper<KuboardWebhookUser> {
-
-    @Override
-    public KuboardWebhookUser mapFromAttributes(Attributes attributes) throws NamingException, javax.naming.NamingException {
-
-      KuboardWebhookUser user = new KuboardWebhookUser();
-      NamingEnumeration<String> enumeration = attributes.getIDs();
-      while (enumeration.hasMoreElements()) {
-        String key = enumeration.nextElement();
-        if (key.equals("uid")) {
-          user.setUsername(attributes.get(key).get(0).toString());
-        }
-        if (key.equals("cn")) {
-          user.setFullName(attributes.get(key).get(0).toString());
-        }
-        // 您还可以根据您 LDAP 中的信息，调用 user.setEmail(email);  user.setCreateTime(date); 两个方法。
-      }
-
-      // 在你实际的代码中，应该根据 LDAP 中的数据判断用户属于哪个分组，此处仅为演示的目的，将所有用户都添加到 test-group 分组，并额外设置 group1 和 group2
-      List<String> groups = new ArrayList<>();
-      groups.add("test-group");
-      if (user.getUsername().endsWith("1")) {
-        groups.add("group1");
-      }
-      if (user.getUsername().endsWith("2")) {
-        groups.add("group2");
-      }
-      user.setGroups(groups);
-      return user;
+      return KuboardWebhookResponse.success(ldapUserService.findByUsername(username));
+    } catch (EmptyResultDataAccessException e) {
+      log.info("findByUsername not found: {}", username);
+      return userNotFound();
+    } catch (DataAccessException | NamingException e) {
+      log.error("findByUsername error: {}", username, e);
+      return internalError();
     }
   }
 
-  
+  private static KuboardWebhookResponse<Void> authenticationFailed() {
+    return KuboardWebhookResponse.error(KuboardWebhookResponse.AUTHENTICATION_FAILED, "AuthenticationFailed", null);
+  }
+
+  private static <T> KuboardWebhookResponse<T> internalError() {
+    return KuboardWebhookResponse.error(KuboardWebhookResponse.INTERNAL_SERVER_ERROR, "InternalError", null);
+  }
+
+  private static KuboardWebhookResponse<KuboardWebhookUser> userNotFound() {
+    return KuboardWebhookResponse.error(KuboardWebhookResponse.USER_NOT_FOUND, "UserNotFound", null);
+  }
 }
