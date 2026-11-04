@@ -27,9 +27,14 @@ public class WebhookExceptionHandler {
       MissingServletRequestParameterException.class, MethodArgumentTypeMismatchException.class,
       HttpMessageNotReadableException.class})
   public ResponseEntity<KuboardWebhookResponse<Void>> handleBadRequest(Exception e) {
+    // 注意：认证端点的 body 解析已改到控制器内部（需要原始字节做 HMAC 校验），不再走这里的
+    // HttpMessageNotReadableException 分支；本分支只用于 GET 的参数类异常。
+    // 状态码仍为 200：Kuboard 不解析非 2xx 的 body，会把整个 webhook 判成 502「WebhookError」。
+    // code 取 1（认证失败）而不是 3（服务端错误）：参数错误是调用方问题，用 1 才不会让用户看到
+    // 「服务异常，请联系管理员」，也与 authenticate 内部"业务失败一律 code=1"的口径一致。
     log.warn("bad request: {} - {}", e.getClass().getSimpleName(), e.getMessage());
-    return ResponseEntity.badRequest()
-        .body(KuboardWebhookResponse.error(KuboardWebhookResponse.INTERNAL_SERVER_ERROR, "BadRequest", null));
+    return ResponseEntity.ok()
+        .body(KuboardWebhookResponse.error(KuboardWebhookResponse.AUTHENTICATION_FAILED, "BadRequest", null));
   }
 
   @ExceptionHandler(Exception.class)

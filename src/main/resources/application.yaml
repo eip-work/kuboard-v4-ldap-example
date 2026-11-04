@@ -50,6 +50,14 @@ ldap:
     groups: ${LDAP_ATTR_GROUPS:memberOf}                       # 反查模式下用不到；置空则不读属性
     create-time: ${LDAP_ATTR_CREATE_TIME:createTimestamp}      # AD: whenCreated
 
+kuboard:
+  webhook:
+    # 与 Kuboard「系统管理 → 设置 → 系统设置 → 用户登录设置 → 外部用户库」里的
+    # webhookSharedSecret 保持一致；留空 = 不验签（兼容旧部署）。
+    # 配置后 POST 强制校验 X-Kuboard-Webhook-Signature（fail-closed，失败返回 401），
+    # 并在响应上回带 X-Kuboard-Webhook-Response-Signature；两个 GET 端点不签名（与 Kuboard 行为一致）。
+    shared-secret: ${KUBOARD_WEBHOOK_SHARED_SECRET:}
+
 management:
   health:
     # Boot 3.5 自带 LdapHealthIndicator，会把目录不可达判为 DOWN，
