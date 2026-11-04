@@ -53,7 +53,10 @@ public class LdapUserService {
    * 拼 DN 的写法在 AD 上一律失败（基线 E1）。
    */
   public KuboardWebhookUser findByUsername(String username) {
-    LdapQuery query = LdapQueryBuilder.query().countLimit(2).filter(exactFilter(username));
+    LdapQuery query = LdapQueryBuilder.query()
+        .countLimit(2)
+        .attributes(returningAttributes())
+        .filter(exactFilter(username));
     return ldapTemplate.search(query, userMapper).stream()
         .filter(u -> username.equals(u.getUsername()))
         .findFirst()
@@ -93,7 +96,10 @@ public class LdapUserService {
         ? props.getListAllFilter()
         : String.format(props.getUserSearchFilter(), LdapEncoder.filterEncode(term));
 
-    LdapQuery query = LdapQueryBuilder.query().countLimit(props.getMaxResults()).filter(filter);
+    LdapQuery query = LdapQueryBuilder.query()
+        .countLimit(props.getMaxResults())
+        .attributes(returningAttributes())
+        .filter(filter);
     List<KuboardWebhookUser> users = ldapTemplate.search(query, userMapper);
     if (users.size() >= props.getMaxResults()) {
       log.warn("search result reached max-results={}, 结果可能被截断（term={}）", props.getMaxResults(), term);
@@ -106,5 +112,20 @@ public class LdapUserService {
 
   private String exactFilter(String username) {
     return String.format(props.getUserFilter(), LdapEncoder.filterEncode(username));
+  }
+
+  /**
+   * 用户条目要取回的属性：{@code *} = 全部普通属性，外加创建时间属性。
+   * <p>
+   * {@code createTimestamp} 是 OpenLDAP 的<b>操作属性</b>（RFC 4512 的 OPERATIONAL），
+   * 默认不随普通搜索返回 —— 不显式点名就永远拿不到，{@code createTime} 会一直是 null（实测：
+   * local-auth 的目录里条目确实有 {@code createTimestamp}，但响应里没有该字段）。
+   * AD 的 {@code whenCreated} 是普通属性，重复点名也无害。
+   */
+  private String[] returningAttributes() {
+    String createTime = props.getAttrs().getCreateTime();
+    return StringUtils.hasText(createTime)
+        ? new String[] {"*", createTime.trim()}
+        : new String[] {"*"};
   }
 }

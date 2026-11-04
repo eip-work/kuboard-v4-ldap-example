@@ -23,6 +23,9 @@ objectClass: inetOrgPerson
 uid: user01
 cn: User One
 sn: One
+# AD 风格属性名（schema 已关闭，直接塞进去）：证明 ldap.attrs.* 配置能真正生效
+sAMAccountName: user01
+displayName: User One
 mail: user01@example.com
 description: cn=ops,ou=groups,dc=kuboard,dc=cn
 userPassword: password1
@@ -32,6 +35,8 @@ objectClass: inetOrgPerson
 uid: user010
 cn: User Zero One Zero
 sn: Zero
+sAMAccountName: user010
+displayName: User Zero One Zero
 mail: user010@example.com
 userPassword: password10
 
@@ -40,6 +45,8 @@ objectClass: inetOrgPerson
 uid: user02
 cn: User Two
 sn: Two
+sAMAccountName: user02
+displayName: User Two
 mail: user02@example.com
 userPassword: password2
 

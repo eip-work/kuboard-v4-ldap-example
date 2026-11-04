@@ -30,6 +30,26 @@ ldap:
   max-results: ${LDAP_MAX_RESULTS:1000}
   max-page-size: ${LDAP_MAX_PAGE_SIZE:200}
 
+  # ---- 组检索 ----
+  # 留空 = 从 spring.ldap.base 推导（ou=users,dc=x -> ou=groups,dc=x）；推导不出来则关闭反向查组。
+  # 显式配置时写绝对 DN（也可以写 ou=Groups 这种相对值，会自动补上目录后缀）。
+  group-search-base: ${LDAP_GROUP_SEARCH_BASE:}
+  # 每个 %s 都会被替换成转义后的用户 DN；AD 可以写 (member=%s)
+  group-filter: "${LDAP_GROUP_FILTER:(|(member=%s)(uniqueMember=%s))}"
+  # 反向查组时，从组条目的哪个属性取组名
+  group-name-attribute: ${LDAP_GROUP_NAME_ATTRIBUTE:cn}
+  # auto（先属性后反查）/ attribute（只读 memberOf 等属性）/ reverse（只反查）/ none（不要组）
+  group-source: ${LDAP_GROUP_SOURCE:auto}
+
+  # ---- 属性映射 ----
+  # 换目录（AD）时改这里，同时记得改上面的 user-filter / user-search-filter 里的属性名
+  attrs:
+    username: ${LDAP_ATTR_USERNAME:uid}                        # AD: sAMAccountName
+    full-name: ${LDAP_ATTR_FULL_NAME:cn}                       # AD: displayName
+    email: ${LDAP_ATTR_EMAIL:mail}
+    groups: ${LDAP_ATTR_GROUPS:memberOf}                       # 反查模式下用不到；置空则不读属性
+    create-time: ${LDAP_ATTR_CREATE_TIME:createTimestamp}      # AD: whenCreated
+
 management:
   health:
     # Boot 3.5 自带 LdapHealthIndicator，会把目录不可达判为 DOWN，
