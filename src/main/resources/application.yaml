@@ -3,7 +3,7 @@ server:
 
 spring:
   application:
-    name: kuboard-v4-example-user-repository
+    name: kuboard-v4-ldap-example
   jackson:
     default-property-inclusion: NON_NULL
     date-format: yyyy-MM-dd'T'HH:mm:ss.SSSXXX
@@ -13,3 +13,11 @@ spring:
     username: ${LDAP_USERNAME:cn=admin,dc=kuboard,dc=cn}
     password: ${LDAP_PASSWORD:Kuboard123}
     base: ${LDAP_BASE:ou=users,dc=kuboard,dc=cn}
+
+management:
+  health:
+    # Boot 3.5 自带 LdapHealthIndicator，会把目录不可达判为 DOWN，
+    # 进而让容器 healthcheck / K8s 存活探针在 LDAP 短暂抖动时反复重启本服务。
+    # 本服务自身的可用性与目录可用性解耦，目录故障由请求级错误码表达。
+    ldap:
+      enabled: false

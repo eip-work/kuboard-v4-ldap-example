@@ -1,0 +1,55 @@
+# 应用绑定用账号（spring.ldap.username/password）+ base entry
+dn: dc=kuboard,dc=cn
+objectClass: top
+objectClass: domain
+dc: kuboard
+
+dn: cn=admin,dc=kuboard,dc=cn
+objectClass: simpleSecurityObject
+objectClass: organizationalRole
+cn: admin
+userPassword: adminpwd
+
+dn: ou=users,dc=kuboard,dc=cn
+objectClass: organizationalUnit
+ou: users
+
+dn: ou=groups,dc=kuboard,dc=cn
+objectClass: organizationalUnit
+ou: groups
+
+dn: uid=user01,ou=users,dc=kuboard,dc=cn
+objectClass: inetOrgPerson
+uid: user01
+cn: User One
+sn: One
+mail: user01@example.com
+description: cn=ops,ou=groups,dc=kuboard,dc=cn
+userPassword: password1
+
+dn: uid=user010,ou=users,dc=kuboard,dc=cn
+objectClass: inetOrgPerson
+uid: user010
+cn: User Zero One Zero
+sn: Zero
+mail: user010@example.com
+userPassword: password10
+
+dn: uid=user02,ou=users,dc=kuboard,dc=cn
+objectClass: inetOrgPerson
+uid: user02
+cn: User Two
+sn: Two
+mail: user02@example.com
+userPassword: password2
+
+dn: cn=test-group,ou=groups,dc=kuboard,dc=cn
+objectClass: groupOfNames
+cn: test-group
+member: uid=user01,ou=users,dc=kuboard,dc=cn
+member: uid=user010,ou=users,dc=kuboard,dc=cn
+
+dn: cn=ops,ou=groups,dc=kuboard,dc=cn
+objectClass: groupOfNames
+cn: ops
+member: uid=user02,ou=users,dc=kuboard,dc=cn

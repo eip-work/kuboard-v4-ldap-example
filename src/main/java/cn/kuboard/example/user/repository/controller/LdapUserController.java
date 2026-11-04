@@ -15,7 +15,6 @@ import org.springframework.ldap.core.AttributesMapper;
 import org.springframework.ldap.core.LdapTemplate;
 import org.springframework.ldap.query.LdapQuery;
 import org.springframework.ldap.query.LdapQueryBuilder;
-import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -34,12 +33,10 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import jakarta.validation.constraints.Min;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 @RestController
-@Validated
 @RequestMapping(value = "/api/kuboard/example/ldap-users", produces = "application/json; charset=UTF-8")
 @Tag(name = "KuboardWebhookUserSpi", description = """
   Kuboard 通过此 webhook 可以使用外部的用户信息进行认证。
@@ -101,8 +98,8 @@ public class LdapUserController implements KuboardWebhookUserSpi {
   })
   @GetMapping("")
   public KuboardWebhookResponse<KuboardWebhookPage<KuboardWebhookUser>> list(
-    @Parameter(description = "当前分页") @RequestParam(value = "pageNum", defaultValue = "1") @Min(1) int pageNum, 
-    @Parameter(description = "分页大小") @RequestParam(value = "pageSize", defaultValue = "10") @Min(1) int pageSize, 
+    @Parameter(description = "当前分页") @RequestParam(value = "pageNum", defaultValue = "1") int pageNum, 
+    @Parameter(description = "分页大小") @RequestParam(value = "pageSize", defaultValue = "10") int pageSize, 
     @Parameter(description = "用户名，实现时，建议支持模糊查询") @RequestParam(value = "username", required = false, defaultValue = "") String username) {
 
       log.info("list user, pageNum: {}, pageSize: {}, username: {}", pageNum, pageSize, username);

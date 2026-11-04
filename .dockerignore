@@ -1,0 +1,9 @@
+target/
+.git/
+.github/
+.idea/
+.vscode/
+docs/
+data/
+kuboard-log/
+*.log

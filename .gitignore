@@ -34,3 +34,8 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Compose 运行产物 ###
+kuboard-log/
+.env
+*.log
