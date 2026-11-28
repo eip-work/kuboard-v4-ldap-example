@@ -1,13 +1,35 @@
 name: ci
 
+# 触发面：
+#   - push / PR：只做构建与协议验证（不发布）
+#   - tag v* / 手动: 发布镜像，并**用刚发布的那一份镜像**跑冒烟 + 契约仿真
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "要发布的镜像版本（如 v4.3.6.0；手动触发时必填）"
+        required: false
+
+# 同一分支 / 同一个 tag 上并发时后到者取消前者：避免两次发布抢同一个镜像 tag
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_REPO: ghcr.io/${{ github.repository }}
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -16,19 +38,101 @@ jobs:
           java-version: "21"
           cache: maven
       - run: mvn -B verify
-      - run: docker build -t kuboard-v4-ldap-example:ci .
+      # 构建一次即可（验证 Dockerfile 可构建）；发布走 publish job，不在这里 push
+      - run: |
+          docker build \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            --label org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }} \
+            -t kuboard-v4-ldap-example:ci .
 
+  # 协议冒烟 + Kuboard 契约仿真。两者都只依赖 openldap + 样例服务，不拉 Kuboard 本体。
   smoke:
     runs-on: ubuntu-latest
     needs: verify
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      # 只起 openldap + 样例服务：不拉 Kuboard 本体，节省时间也避开 swr 镜像。
-      # compose 默认把样例的 9090 映射到 127.0.0.1:18080，smoke-test.sh 的默认 BASE_URL 直接可用。
+      # compose 默认把样例的 9090 映射到 127.0.0.1:18080，脚本的默认 BASE_URL 直接可用。
       - run: docker compose up -d --build openldap kuboard-ldap-example
       - run: docker compose ps
       - run: bash scripts/smoke-test.sh
+      # L3：逐字节仿真 Kuboard 的 3 个 SPI 调用（POST 原始字节 + HMAC 双签、
+      # GET ?username= 取 list[0]、错误码 0/1/2/3、响应可被默认 ObjectMapper 解析）
+      - name: contract (no secret)
+        run: |
+          BASE_URL=http://localhost:18080 \
+          LDAP_CONTAINER="$(docker compose ps -q openldap)" \
+          bash scripts/kuboard-contract.sh
+      # 带共享密钥的样本：HMAC 的 4 个负向断言与响应签名只在这条路径上被验证
+      - name: contract (HMAC enabled)
+        run: |
+          docker compose down -v --remove-orphans
+          KUBOARD_WEBHOOK_SHARED_SECRET=s3cr3t docker compose up -d --build openldap kuboard-ldap-example
+          docker compose ps
+          BASE_URL=http://localhost:18080 SHARED_SECRET=s3cr3t \
+          LDAP_CONTAINER="$(docker compose ps -q openldap)" \
+          bash scripts/kuboard-contract.sh
       - if: always()
         run: docker compose logs --no-color
       - if: always()
         run: docker compose down -v
+
+  # 发布：tag v*（或手动指定版本）时构建并推送镜像，然后 **用刚推送的同一份镜像**
+  # 跑一遍冒烟 + 契约仿真。这一步是「镜像 = 代码」的唯一证明：
+  # 之前本仓库只在 CN 内网手工 `./build.sh --push`，本地集成环境拉到的 :v4 实际是
+  # 一年前的旧构建（旧代码在 GET /{username} 上直接返回 NameNotFoundException 并泄漏
+  # LDAP 错误码），而仓库代码早已修好——发布物与代码之间没有任何自动校验。
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    needs: verify
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: resolve version
+        id: version
+        run: |
+          V="${{ github.event.inputs.version }}"
+          if [ -z "$V" ]; then V="${GITHUB_REF_NAME}"; fi
+          case "$V" in
+            v*) ;;
+            *) echo "版本必须形如 v4.3.6.0（当前：'$V'）" >&2; exit 1 ;;
+          esac
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "publishing $V from $GITHUB_SHA"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: |
+            KUBOARD_LDAP_EXAMPLE_VERSION=${{ steps.version.outputs.version }}
+          # revision label 让「某个镜像对应哪个 commit」可被 `docker inspect` 直接查证
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          tags: |
+            ${{ env.IMAGE_REPO }}:${{ steps.version.outputs.version }}
+            ${{ env.IMAGE_REPO }}:v4
+      - name: gate the published artifact (smoke + contract)
+        run: |
+          IMG="${IMAGE_REPO}:${{ steps.version.outputs.version }}"
+          docker pull "$IMG"
+          ./scripts/assert-image-revision.sh "$IMG" "${GITHUB_SHA}"
+          # --no-build：强制使用刚拉下来的镜像，绝不在本地重新构建（否则校验的不是发布物）
+          LDAP_EXAMPLE_IMAGE="$IMG" docker compose up -d --no-build openldap kuboard-ldap-example
+          docker compose ps
+          BASE_URL=http://localhost:18080 bash scripts/smoke-test.sh
+          BASE_URL=http://localhost:18080 \
+          LDAP_CONTAINER="$(docker compose ps -q openldap)" \
+          bash scripts/kuboard-contract.sh
+      - if: always()
+        run: docker compose logs --no-color
+      - if: always()
+        run: LDAP_EXAMPLE_IMAGE="${IMAGE_REPO}:${{ steps.version.outputs.version }}" docker compose down -v
