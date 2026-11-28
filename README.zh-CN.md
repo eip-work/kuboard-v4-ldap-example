@@ -57,6 +57,9 @@ docker compose up -d
 # 协议冒烟（认证 / 注入 / 单个用户 / 分页 / 信息泄露）
 BASE_URL=http://localhost:18080 bash scripts/smoke-test.sh    # 期望 SMOKE TEST PASSED
 
+# Kuboard 契约仿真（HMAC 原始字节签名 / 响应签名 / ?username= 取 list[0] / 错误码 / 严格 JSON）
+BASE_URL=http://localhost:18080 bash scripts/kuboard-contract.sh   # 期望 CONTRACT TEST PASSED
+
 # 单元 + 协议测试（内嵌 LDAP，不需要 Docker）
 mvn -B clean verify
 ```

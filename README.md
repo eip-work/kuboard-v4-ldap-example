@@ -303,6 +303,33 @@ messages). It must print `SMOKE TEST PASSED` on the current code — that is exa
 
 Ready-made requests (including HMAC and injection cases) live in [`http/requests.http`](./http/requests.http).
 
+Two scripts make up the verification gate, and both run in CI:
+
+| Script | Layer | What it proves |
+| --- | --- | --- |
+| [`scripts/smoke-test.sh`](./scripts/smoke-test.sh) | L2 protocol smoke | authentication / injection / paging / no information leaks, against a running instance |
+| [`scripts/kuboard-contract.sh`](./scripts/kuboard-contract.sh) | L3 contract emulation | byte-exact simulation of Kuboard's three SPI calls: HMAC over the **raw request bytes**, response signature over the **final response bytes**, `GET ?username=` → `list[0]`, codes 0/1/2/3, and that the body survives Kuboard's default `ObjectMapper` (no unknown fields, no explicit nulls) |
+
+```bash
+BASE_URL=http://localhost:18080 bash scripts/kuboard-contract.sh
+BASE_URL=http://localhost:18080 SHARED_SECRET=s3cr3t \
+  LDAP_CONTAINER="$(docker compose ps -q openldap)" bash scripts/kuboard-contract.sh
+```
+
+### Releasing
+
+`git tag v4.3.6.0 && git push origin v4.3.6.0` (or *Run workflow* with a `version` input) makes CI:
+
+1. `mvn verify` (unit + protocol tests);
+2. build and push `ghcr.io/eip-work/kuboard-v4-ldap-example:v4.3.6.0` **and** `:v4`, stamped with
+   `org.opencontainers.image.revision=$GITHUB_SHA`;
+3. pull that exact image (`--no-build`), assert its `revision` label matches the commit
+   (`scripts/assert-image-revision.sh`), then run `smoke-test.sh` **and** `kuboard-contract.sh`
+   against it.
+
+Step 3 is the point: an image tag is not evidence of what is inside it. This repository once
+shipped a `:v4` that was a year older than the code, which silently turned every downstream
+verification into a "test of the old build". Gate the artifact, not the source tree.
 
 ---
 
