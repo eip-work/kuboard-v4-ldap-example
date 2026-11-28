@@ -72,6 +72,15 @@ import lombok.extern.slf4j.Slf4j;
    """)
 public class LdapUserController {
 
+  /**
+   * 结果被 {@code ldap.max-results} 截断时回带的响应头。
+   * <p>
+   * 刻意不复用 {@link KuboardWebhookPage} 加字段：那是 Kuboard SPI 契约的逐字副本
+   * （见 README「webhook/** 是上游副本，不要改」），加字段会与上游产生漂移。
+   * 响应头对 Kuboard 无影响（它只读 body），但让运维与第三方调用方能识别「列表还有没显示的人」。
+   */
+  public static final String HEADER_TRUNCATED = "X-Kuboard-Truncated";
+
   private final LdapUserService ldapUserService;
   private final WebhookSignatureVerifier signatureVerifier;
   /** 由 Spring 注入（与 application.yaml 的 jackson 配置一致：NON_NULL + 时间格式）。 */
@@ -145,18 +154,29 @@ public class LdapUserController {
     }
   }
 
-  @Operation(summary = "查询用户列表", description = "在 Kuboard 用户列表界面查询 webhook 用户库的用户列表信息时，将调用此接口。")
+  @Operation(summary = "查询用户列表", description = """
+      在 Kuboard 用户列表界面查询 webhook 用户库的用户列表信息时，将调用此接口。
+      命中数达到 ldap.max-results 上限时（结果可能被截断），响应带
+      `X-Kuboard-Truncated: true` 头，此时 total 只是下界。
+      """)
   @GetMapping("")
-  public KuboardWebhookResponse<KuboardWebhookPage<KuboardWebhookUser>> list(
+  public ResponseEntity<KuboardWebhookResponse<KuboardWebhookPage<KuboardWebhookUser>>> list(
       @Parameter(description = "当前分页") @RequestParam(value = "pageNum", defaultValue = "1") int pageNum,
       @Parameter(description = "分页大小") @RequestParam(value = "pageSize", defaultValue = "20") int pageSize,
       @Parameter(description = "用户名，支持模糊查询")
       @RequestParam(value = "username", required = false, defaultValue = "") String username) {
     try {
-      return KuboardWebhookResponse.success(ldapUserService.list(pageNum, pageSize, username));
+      LdapUserService.ListResult result = ldapUserService.list(pageNum, pageSize, username);
+      ResponseEntity.BodyBuilder builder = ResponseEntity.ok();
+      if (result.truncated()) {
+        // 只在真的顶到上限时才带这个头：调用方据此提示「还有结果没显示」，
+        // 而不是把被截断的 total 当成真实总数（否则上限之外的用户永远翻不到）。
+        builder.header(HEADER_TRUNCATED, "true");
+      }
+      return builder.body(KuboardWebhookResponse.success(result.page()));
     } catch (DataAccessException | NamingException e) {
       log.error("list users error", e);
-      return internalError();
+      return ResponseEntity.ok(internalError());
     }
   }
 

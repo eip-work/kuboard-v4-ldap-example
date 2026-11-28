@@ -145,6 +145,47 @@ class LdapUserControllerProtocolTest extends EmbeddedLdapTestSupport {
   // ---------------------------------------------------------------- 单个用户
 
   /** E1：按 uid 属性检索（原实现用 cn 拼 DN，对 uid-RDN 目录恒失败）。 */
+  /**
+   * S-01：用户名比较必须大小写无关（LDAP 的 uid 是 caseIgnoreMatch）。
+   * <p>
+   * 修复前：`POST User01` 认证成功（目录忽略大小写），但 `GET /User01` 用 `username.equals()`
+   * 内存过滤 → `code:2 用户不存在` → Kuboard 侧拿不到 fullName/email/groups（授权为空）。
+   */
+  @Test
+  void findByUsername_isCaseInsensitive() throws Exception {
+    mockMvc.perform(get(BASE + "/User01"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value(0))
+        .andExpect(jsonPath("$.data.username").value("user01"))
+        .andExpect(jsonPath("$.data.fullName").value("User One"));
+  }
+
+  /** S-01：认证与查询口径一致 —— 大小写混用的用户名在两条链路上行为必须相同。 */
+  @Test
+  void authenticate_thenLookup_caseInsensitive_areConsistent() throws Exception {
+    assertThat(code(postJson("{\"username\":\"USER01\",\"password\":\"password1\"}"))).isZero();
+
+    MvcResult r = mockMvc.perform(get(BASE + "/USER01")).andReturn();
+    assertThat(code(r)).isZero();
+  }
+
+  /** S-01：模糊搜索的"精确命中优先"也不能被大小写破坏（Kuboard 取 list[0]）。 */
+  @Test
+  void list_exactMatchFirst_isCaseInsensitive() throws Exception {
+    MvcResult r = mockMvc.perform(get(BASE).param("username", "USER01")).andReturn();
+    JsonNode list = objectMapper.readTree(r.getResponse().getContentAsString()).path("data").path("list");
+    assertThat(list.get(0).path("username").asText()).isEqualTo("user01");
+  }
+
+  /** S-03：默认上限（1000）远大于 3 个测试用户，不应带截断标记。 */
+  @Test
+  void list_notTruncated_byDefault() throws Exception {
+    mockMvc.perform(get(BASE).param("pageSize", "20"))
+        .andExpect(status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+            .header().doesNotExist("X-Kuboard-Truncated"));
+  }
+
   @Test
   void findByUsername_ok() throws Exception {
     mockMvc.perform(get(BASE + "/user01"))

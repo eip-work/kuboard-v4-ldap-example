@@ -58,6 +58,12 @@ A `GET /{username}` for an unknown user returns `2`; a `POST` for the same user 
 | `groups` | reverse search on `member` / `uniqueMember`, or `memberOf` | shown as "External Groups"; **grants no permission by itself** |
 | `createTime` | `createTimestamp` | "Create Time" column |
 
+`total` is the real number of matches unless the directory has more entries than
+`LDAP_MAX_RESULTS` (default 1000): then the list is truncated and the response carries
+`X-Kuboard-Truncated: true` — `total` is only a lower bound in that case. Kuboard ignores the
+header (it reads the body only); it exists so that operators and third-party callers can tell
+"the directory has more users" from "this is everyone".
+
 `total` is the real number of matches and `pageNum` is honoured, so paging the user list works with
 directories that have more users than one page.
 
@@ -296,6 +302,7 @@ returned HTTP 500, `GET /{username}` always failed, `total` was the page size, e
 messages). It must print `SMOKE TEST PASSED` on the current code — that is exactly what CI runs.
 
 Ready-made requests (including HMAC and injection cases) live in [`http/requests.http`](./http/requests.http).
+
 
 ---
 

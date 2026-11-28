@@ -39,6 +39,9 @@ docker compose up -d
 | `GET` | `{base}?pageNum=&pageSize=&username=` | 用户列表 / 搜索 |
 | `GET` | `{base}/{username}` | 查询单个用户 |
 
+列表命中数达到 `LDAP_MAX_RESULTS`（默认 1000）时响应带 `X-Kuboard-Truncated: true`
+（此时 `total` 只是下界，不是真实总数；Kuboard 只读 body，不受影响）。
+
 返回码：`0` 成功、`1` 认证失败（含用户不存在，避免账号枚举）、`2` 用户未找到（仅单个用户查询）、
 `3` 服务端错误。业务结果一律 HTTP 200 + `code`；配置了 HMAC 共享密钥时，验签失败返回 HTTP 401。
 
