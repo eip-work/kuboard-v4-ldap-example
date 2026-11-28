@@ -321,11 +321,23 @@ BASE_URL=http://localhost:18080 SHARED_SECRET=s3cr3t \
 `git tag v4.3.6.0 && git push origin v4.3.6.0` (or *Run workflow* with a `version` input) makes CI:
 
 1. `mvn verify` (unit + protocol tests);
-2. build and push `ghcr.io/eip-work/kuboard-v4-ldap-example:v4.3.6.0` **and** `:v4`, stamped with
-   `org.opencontainers.image.revision=$GITHUB_SHA`;
-3. pull that exact image (`--no-build`), assert its `revision` label matches the commit
-   (`scripts/assert-image-revision.sh`), then run `smoke-test.sh` **and** `kuboard-contract.sh`
-   against it.
+2. build once and push the **same image** to both registries, tag `v4.3.6.0` **and** `:v4`:
+
+   | Registry | Image | Role |
+   | --- | --- | --- |
+   | Docker Hub | `eipwork/kuboard-v4-ldap-example` | **canonical source** — `docker-compose.yaml`, `.env.example`, `build.sh`, this README and downstream integration environments all reference it |
+   | GHCR | `ghcr.io/eip-work/kuboard-v4-ldap-example` | mirror (public packages are free; useful when Docker Hub is unreachable) |
+
+   Both are stamped with `org.opencontainers.image.revision=$GITHUB_SHA`;
+3. pull the **canonical** (Docker Hub) image (`--no-build`), assert its `revision` label matches the
+   commit (`scripts/assert-image-revision.sh`), then run `smoke-test.sh` **and**
+   `kuboard-contract.sh` against it.
+
+The job **fails** when `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` repository secrets are missing:
+publishing only to GHCR would recreate exactly the drift this pipeline exists to prevent (every
+document and hook points at Docker Hub). Create the token at
+<https://hub.docker.com/settings/security> (Read & Write) with an account that can push
+`eipwork/kuboard-v4-ldap-example`.
 
 Step 3 is the point: an image tag is not evidence of what is inside it. This repository once
 shipped a `:v4` that was a year older than the code, which silently turned every downstream

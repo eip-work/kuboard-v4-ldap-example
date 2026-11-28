@@ -24,7 +24,11 @@ permissions:
   packages: write
 
 env:
-  IMAGE_REPO: ghcr.io/${{ github.repository }}
+  # 规范镜像仓库：.env.example / docker-compose.yaml / build.sh / README 与下游集成环境
+  # （kv4 的 local-auth hook）都按 Docker Hub 的这个名字拉取 —— 所以它必须是发布主目标。
+  IMAGE_DOCKERHUB: eipwork/kuboard-v4-ldap-example
+  # 镜像备份/内网可达性备用源（公开包免费）。两者同时推送，tag 语义完全一致。
+  IMAGE_GHCR: ghcr.io/${{ github.repository }}
 
 jobs:
   verify:
@@ -82,6 +86,10 @@ jobs:
   # 之前本仓库只在 CN 内网手工 `./build.sh --push`，本地集成环境拉到的 :v4 实际是
   # 一年前的旧构建（旧代码在 GET /{username} 上直接返回 NameNotFoundException 并泄漏
   # LDAP 错误码），而仓库代码早已修好——发布物与代码之间没有任何自动校验。
+  #
+  # 推两个仓库（tag 语义一致）：
+  #   Docker Hub  eipwork/kuboard-v4-ldap-example  ← 规范源（compose/.env.example/hook 都指这里）
+  #   GHCR        ghcr.io/<repo>                   ← 备用源（公开包免费，便于境外/内网直连）
   publish:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -100,8 +108,29 @@ jobs:
           esac
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "publishing $V from $GITHUB_SHA"
+      # Docker Hub 是规范源，缺凭据就**直接失败**：只推 GHCR 会重新制造
+      # 「文档/hook 指向的 :v4 没人更新」的漂移，比不发版更糟。
+      - name: require Docker Hub credentials
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::缺少 secrets DOCKERHUB_USERNAME / DOCKERHUB_TOKEN —— 发布必须能更新 Docker Hub（规范镜像源）。"
+            echo "  1) 在 https://hub.docker.com/settings/security 创建 Access Token（Read & Write）"
+            echo "  2) Settings → Secrets and variables → Actions 添加 DOCKERHUB_USERNAME / DOCKERHUB_TOKEN"
+            echo "  3) 该账号需对 Docker Hub 仓库 eipwork/kuboard-v4-ldap-example 有写权限"
+            exit 1
+          fi
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - name: login Docker Hub
+        uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: login GHCR
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -113,16 +142,22 @@ jobs:
           build-args: |
             KUBOARD_LDAP_EXAMPLE_VERSION=${{ steps.version.outputs.version }}
           # revision label 让「某个镜像对应哪个 commit」可被 `docker inspect` 直接查证
+          # （两个 registry 的镜像 id 相同，label 也相同）
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           tags: |
-            ${{ env.IMAGE_REPO }}:${{ steps.version.outputs.version }}
-            ${{ env.IMAGE_REPO }}:v4
+            ${{ env.IMAGE_DOCKERHUB }}:${{ steps.version.outputs.version }}
+            ${{ env.IMAGE_DOCKERHUB }}:v4
+            ${{ env.IMAGE_GHCR }}:${{ steps.version.outputs.version }}
+            ${{ env.IMAGE_GHCR }}:v4
       - name: gate the published artifact (smoke + contract)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          IMG="${IMAGE_REPO}:${{ steps.version.outputs.version }}"
+          # 用**规范源**（Docker Hub）作为门禁对象：下游 hook / compose 默认就拉它。
+          IMG="${IMAGE_DOCKERHUB}:${VERSION}"
           docker pull "$IMG"
           ./scripts/assert-image-revision.sh "$IMG" "${GITHUB_SHA}"
           # --no-build：强制使用刚拉下来的镜像，绝不在本地重新构建（否则校验的不是发布物）
@@ -132,7 +167,18 @@ jobs:
           BASE_URL=http://localhost:18080 \
           LDAP_CONTAINER="$(docker compose ps -q openldap)" \
           bash scripts/kuboard-contract.sh
+      - name: summary
+        if: always()
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          echo "### 已发布" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`${IMAGE_DOCKERHUB}:${VERSION}\` / \`:v4\`（规范源）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`${IMAGE_GHCR}:${VERSION}\` / \`:v4\`（备用源）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- revision \`${GITHUB_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         run: docker compose logs --no-color
       - if: always()
-        run: LDAP_EXAMPLE_IMAGE="${IMAGE_REPO}:${{ steps.version.outputs.version }}" docker compose down -v
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: LDAP_EXAMPLE_IMAGE="${IMAGE_DOCKERHUB}:${VERSION}" docker compose down -v

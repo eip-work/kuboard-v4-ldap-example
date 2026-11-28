@@ -64,6 +64,21 @@ BASE_URL=http://localhost:18080 bash scripts/kuboard-contract.sh   # 期望 CONT
 mvn -B clean verify
 ```
 
+## 发布镜像
+
+打 tag 即发布（`git tag v4.3.6.0 && git push origin v4.3.6.0`）：CI 构建**一次**镜像，
+同时推两个仓库并跑门禁（`smoke-test.sh` + `kuboard-contract.sh`，且校验镜像的
+`org.opencontainers.image.revision` 等于本次 commit）：
+
+| 仓库 | 镜像 | 角色 |
+| --- | --- | --- |
+| Docker Hub | `eipwork/kuboard-v4-ldap-example` | **规范源**（compose / `.env.example` / 集成环境都拉它） |
+| GHCR | `ghcr.io/eip-work/kuboard-v4-ldap-example` | 备用源（公开包免费） |
+
+发布需要仓库 secrets `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`（Docker Hub Access Token，
+需对 `eipwork/kuboard-v4-ldap-example` 有写权限）；缺失时发布 job **直接失败**，
+不会只推 GHCR 造成「文档指向的 `:v4` 没人更新」。
+
 ## 许可
 
 Apache-2.0，见 [LICENSE](./LICENSE)。
