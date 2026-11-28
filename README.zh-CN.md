@@ -51,6 +51,17 @@ docker compose up -d
 「切到 AD」的完整对照表、过滤器写法（`%s` 不是 `{0}`、含 `&|()*` 的值必须加引号）以及排查步骤见
 [README.md 的 Connect your own directory](./README.md#connect-your-own-directory) 与官网文档。
 
+## 发布
+
+```bash
+git tag v4.3.6.0 && git push origin v4.3.6.0
+```
+
+CI 会构建 **linux/amd64 + linux/arm64** 双架构镜像（Docker Hub 为规范源，同时推 GHCR），
+并用刚发布的同一份镜像依次校验：`revision` label 与 commit 一致
+（`scripts/assert-image-revision.sh`）、架构清单含双平台（`scripts/assert-multiarch.sh`，
+buildx 漏写 `platforms` 时会静默丢 arm64）、`smoke-test.sh`、`kuboard-contract.sh`。
+
 ## 自检
 
 ```bash

@@ -330,14 +330,19 @@ BASE_URL=http://localhost:18080 SHARED_SECRET=s3cr3t \
 
    Both are stamped with `org.opencontainers.image.revision=$GITHUB_SHA`;
 3. pull the **canonical** (Docker Hub) image (`--no-build`), assert its `revision` label matches the
-   commit (`scripts/assert-image-revision.sh`), then run `smoke-test.sh` **and**
-   `kuboard-contract.sh` against it.
+   commit (`scripts/assert-image-revision.sh`) **and that the published tag is a real multi-arch
+   index containing `linux/amd64` + `linux/arm64`** (`scripts/assert-multiarch.sh`), then run
+   `smoke-test.sh` **and** `kuboard-contract.sh` against it.
 
 The job **fails** when `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` repository secrets are missing:
 publishing only to GHCR would recreate exactly the drift this pipeline exists to prevent (every
 document and hook points at Docker Hub). Create the token at
 <https://hub.docker.com/settings/security> (Read & Write) with an account that can push
 `eipwork/kuboard-v4-ldap-example`.
+
+A missing `platforms:` input on `docker/build-push-action` is invisible on the runner: it builds
+only `linux/amd64`, `docker pull` works and every gate still passes — the regression surfaces only
+for arm64 users (and on the tag page). Hence the explicit index assertion in step 3.
 
 Step 3 is the point: an image tag is not evidence of what is inside it. This repository once
 shipped a `:v4` that was a year older than the code, which silently turned every downstream

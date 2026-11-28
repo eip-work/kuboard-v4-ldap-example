@@ -29,6 +29,10 @@ env:
   IMAGE_DOCKERHUB: eipwork/kuboard-v4-ldap-example
   # 镜像备份/内网可达性备用源（公开包免费）。两者同时推送，tag 语义完全一致。
   IMAGE_GHCR: ghcr.io/${{ github.repository }}
+  # 发布平台（单一来源）：历史发布由 build.sh --push 完成，默认就是 linux/amd64,linux/arm64。
+  # buildx 不写 platforms 时**只构建 runner 自身架构**（GitHub runner 是 amd64），
+  # v4.3.6.0 就是这样丢了 arm64 而没有任何步骤报错 —— 见 assert-multiarch.sh 的说明。
+  PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
   verify:
@@ -139,6 +143,8 @@ jobs:
         with:
           context: .
           push: true
+          # 必须显式声明：不写就只构建 runner 架构（会静默丢 arm64）
+          platforms: ${{ env.PLATFORMS }}
           build-args: |
             KUBOARD_LDAP_EXAMPLE_VERSION=${{ steps.version.outputs.version }}
           # revision label 让「某个镜像对应哪个 commit」可被 `docker inspect` 直接查证
@@ -160,6 +166,8 @@ jobs:
           IMG="${IMAGE_DOCKERHUB}:${VERSION}"
           docker pull "$IMG"
           ./scripts/assert-image-revision.sh "$IMG" "${GITHUB_SHA}"
+          # 多架构必须显式校验：单平台镜像在 amd64 上一切正常，只有 arm64 用户会发现
+          ./scripts/assert-multiarch.sh "$IMG" "${PLATFORMS}"
           # --no-build：强制使用刚拉下来的镜像，绝不在本地重新构建（否则校验的不是发布物）
           LDAP_EXAMPLE_IMAGE="$IMG" docker compose up -d --no-build openldap kuboard-ldap-example
           docker compose ps
