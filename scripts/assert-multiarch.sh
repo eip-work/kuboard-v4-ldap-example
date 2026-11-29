@@ -33,8 +33,6 @@ expected = {p.strip() for p in expected_raw.split(",") if p.strip()}
 # 解析 "<registry>/<repo>:<tag>"（registry 缺省 docker.io，image 名里没有 "." / ":" 时按 Docker 官方规则补 library/）
 ref = image
 registry, tag = "docker.io", "latest"
-if "/" in ref.split(":")[0]:
-    pass
 if "@" in ref:
     name, tag = ref.split("@", 1)
 else:
@@ -49,8 +47,13 @@ if "." in first or ":" in first or first == "localhost":
 else:
     repo = name if "/" in name else f"library/{name}"
 
-proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({"https": proxy, "http": proxy}))
+proxy = (os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or "").strip()
+if proxy:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({"https": proxy, "http": proxy}))
+else:
+    # 空串不能传给 ProxyHandler：它会被当成「proxy 主机为空」，报 URLError: no host given
+    # （GitHub runner 上 HTTPS_PROXY 就是未设置的）。
+    opener = urllib.request.build_opener()
 
 ACCEPT = ", ".join([
     "application/vnd.oci.image.index.v1+json",
